@@ -71,6 +71,7 @@ export const updateStatus = async (req, res) => {
     });
     // The sweeper re-queues if this add is lost
     if (status === 'READY') await queue.add('dispatch', { orderId: String(o._id) });
+    if (status === 'DELIVERED' || status === 'CANCELLED') queue.add('sweep', {}).catch(() => {});
     emit(o._id, 'status', { status });
     res.json(updated);
   };
