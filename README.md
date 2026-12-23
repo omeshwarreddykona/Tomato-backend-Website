@@ -194,7 +194,7 @@ Use **Authorize** in Swagger to paste a token.
 |---|---|
 | Location ping | Redis GEOADD O(log N), one indexed read |
 | Nearby riders | Redis GEOSEARCH, about O(N' + log N), N' = riders in the area |
-| Pick a rider | O(k), k ≤ 50, using a Set |
+|| Pick a rider | O(k), k = riders within the search radius, using a Set |
 | Price an order | O(menu + items), using a Map |
 | Order and offer lookups | Indexed, O(log n) |
 
