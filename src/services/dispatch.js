@@ -39,13 +39,16 @@ export async function dispatch(orderId) {
   // Surge: many orders waiting, so search wider and share trips
   const surge = await Order.countDocuments({ status: 'READY', riderId: null }) > Number(process.env.SURGE_AT || 20);
   const near = await redis.geosearch('riders:geo', 'FROMLONLAT', ...order.pickup,
-    'BYRADIUS', surge ? 8 : 5, 'km', 'ASC', 'COUNT', 50);
+    'BYRADIUS', surge ? 8 : 5, 'km', 'ASC');
   if (!near.length) return;
   const seen = await redis.zmscore('riders:seen', ...near);
   const recent = await Offer.distinct('riderId', { orderId, createdAt: { $gt: new Date(Date.now() - 300_000) } });
   const tried = new Set(recent.map(String));
 
-  const fresh = near.filter((r, i) => !tried.has(r) && Date.now() - Number(seen[i]) <= 60_000);
+  // Drop full riders up front; the transaction below still enforces capacity
+  const free = new Set((await Rider.distinct('_id',
+    { _id: { $in: near }, $expr: { $lt: ['$load', '$capacity'] } })).map(String));
+  const fresh = near.filter((r, i) => free.has(r) && !tried.has(r) && Date.now() - Number(seen[i]) <= 60_000);
   if (surge || process.env.BATCHING === 'true') {
     // Prefer a rider already collecting from this restaurant for a nearby customer
     const peers = await Order.find({ restaurantId: order.restaurantId, status: 'READY', riderId: { $ne: null } }).lean();
@@ -65,7 +68,7 @@ export async function dispatch(orderId) {
         const [o] = await Offer.create([{ orderId, riderId, expiresAt: new Date(Date.now() + 30_000) }], { session });
         return o;
       });
-      if (offer) if (offer) return void await queue.add('expire', { offerId: String(offer._id) }, { delay: 30_000 });
+      if (offer) return void await queue.add('expire', { offerId: String(offer._id) }, { delay: 30_000 });
     } catch (e) {
       if (e.code === 11000 || e.message === 'ORDER_CHANGED') return; // another worker won
       throw e;
