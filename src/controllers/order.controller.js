@@ -15,7 +15,10 @@ export const create = async (req, res) => {
     }).parse({
       restaurantId: raw.restaurantId ?? raw.restaurant_id,
       dropoff: raw.dropoff ?? raw.delivery_location,
-      items: (raw.items ?? [{ id: 'item' }]).map(i => ({ itemId: String(i.itemId ?? i.item_id ?? i.id ?? i.name), qty: i.qty ?? i.quantity ?? 1 }))
+      items: Array.isArray(raw.items ?? []) ? (raw.items ?? [{ id: 'item' }]).map(i => {
+        const id = i?.itemId ?? i?.item_id ?? i?.id ?? i?.name;
+        return { itemId: id == null ? id : String(id), qty: i?.qty ?? i?.quantity ?? 1 };
+      }) : raw.items
     });
     const bodyHash = crypto.createHash('sha256').update(JSON.stringify(b)).digest('hex');
     const same = { customerId: req.user.id, idemKey: key };

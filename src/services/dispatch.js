@@ -34,7 +34,7 @@ export async function dispatch(orderId) {
   const open = { _id: orderId, status: 'READY', riderId: null };
   const order = await Order.findOne(open).lean();
   if (!order || await Offer.exists({ orderId, live: true })) return;
-  await Order.updateOne(open, { dispatchAt: new Date(Date.now() + 3_000) });
+  await Order.updateOne(open, { dispatchAt: new Date(Date.now() + (Date.now() - (order.readyAt ?? Date.now()) > 120_000 ? 30_000 : 3_000)) });
 
   // Surge: many orders waiting, so search wider and share trips
   const surge = await Order.countDocuments({ status: 'READY', riderId: null }) > Number(process.env.SURGE_AT || 20);

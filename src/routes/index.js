@@ -11,7 +11,7 @@ import * as adminCtrl from '../controllers/admin.controller.js';
 import * as evalCtrl from '../controllers/eval.controller.js';
 
 export const router = express.Router();
-router.use('/auth', limit({ windowMs: 60_000, limit: 20 }));
+router.use('/auth', limit({ windowMs: 60_000, message: { error: { code: 'RATE_LIMITED', message: 'Too many requests' } }, limit: 20 }));
 router.post('/auth/register', authCtrl.register);
 router.post('/auth/login', authCtrl.login);
 router.post('/restaurants', auth('restaurant'), restaurantCtrl.create);
@@ -23,7 +23,7 @@ router.get('/riders/:id/offers', auth('rider'), self, riderCtrl.offers);
 router.post('/riders/:id/offers/:offerId/:action', auth('rider'), self, riderCtrl.respond);
 router.get('/orders/:id', auth(), orderCtrl.get);
 router.get('/orders/:id/track', auth(), orderCtrl.track);
-router.post('/support/ask', auth('customer'), limit({ windowMs: 60_000, limit: 30 }), supportCtrl.ask);
+router.post('/support/ask', auth('customer'), limit({ windowMs: 60_000, message: { error: { code: 'RATE_LIMITED', message: 'Too many requests' } }, limit: 30 }), supportCtrl.ask);
 router.get('/admin/delays', auth('admin'), adminCtrl.delays);
 if (process.env.EVAL_HOOKS === 'true') router.post('/eval/actors', evalCtrl.actors);
 router.get('/admin/stats', auth('admin'), adminCtrl.stats);
