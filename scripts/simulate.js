@@ -3,11 +3,33 @@ const BASE = process.env.BASE_URL || 'http://localhost:3000';
 const SECRET = process.env.WEBHOOK_SECRET || 'whsec_aiopen_r2_test';
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
+// Cap requests in flight so one machine does not open hundreds of connections at once
+const MAX = Number(process.env.SIM_CONNECTIONS || 60), waiting = [];
+let inFlight = 0, retries = 0;
+async function limited(fn) {
+  if (inFlight < MAX) inFlight++;
+  else await new Promise(resolve => waiting.push(resolve));
+  try { return await fn(); }
+  finally { const next = waiting.shift(); if (next) next(); else inFlight--; }
+}
+
+// Retries are safe here: orders keep one Idempotency-Key and payments keep one event id
 async function api(path, token, body, headers = {}) {
-  const res = await fetch(BASE + path, { method: body === undefined ? 'GET' : 'POST',
-    headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...headers },
-    body: typeof body === 'string' ? body : JSON.stringify(body) });
-  return { ok: res.ok, data: await res.json().catch(() => null) };
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const out = await limited(async () => {
+        const res = await fetch(BASE + path, { method: body === undefined ? 'GET' : 'POST', signal: AbortSignal.timeout(20_000),
+          headers: { 'content-type': 'application/json', ...(token && { authorization: `Bearer ${token}` }), ...headers },
+          body: typeof body === 'string' ? body : JSON.stringify(body) });
+        return { ok: res.ok, status: res.status, data: await res.json().catch(() => null) };
+      });
+      if (![502, 503, 504].includes(out.status) || attempt === 4) return out;
+    } catch (e) {
+      if (attempt === 4) return { ok: false, status: 0, data: null };
+    }
+    retries++;
+    await sleep(500 * attempt);
+  }
 }
 
 export async function run({ orders = 200, riders = 100, timeout = 180_000 } = {}) {
@@ -44,10 +66,13 @@ export async function run({ orders = 200, riders = 100, timeout = 180_000 } = {}
     }
   });
 
+  const started = Date.now();
+  const progress = setInterval(() => console.log(`${Math.round((Date.now() - started) / 1000)}s: ${mine.size} created, ${count()} delivered, ${retries} retries`), 10_000);
   await Promise.all(Array.from({ length: orders }, async (_, i) => {
     const c = a.customers[i % a.customers.length], shop = a.restaurants[i % a.restaurants.length];
     const { data: o } = await api('/api/orders', c.token, { restaurant_id: shop.id, items: [{ item_id: '1', qty: 1 }], dropoff: near },
       { 'idempotency-key': crypto.randomUUID() });
+    if (!o?.id) return; // creation failed after all retries; shows up as not delivered
     mine.add(o.id);
     const raw = JSON.stringify({ id: crypto.randomUUID(), type: 'payment.succeeded', data: { order_id: o.id, amount: o.total } });
     const t = Math.floor(Date.now() / 1000);
@@ -59,8 +84,9 @@ export async function run({ orders = 200, riders = 100, timeout = 180_000 } = {}
   const end = Date.now() + timeout;
   while (count() < orders && Date.now() < end) await sleep(1000);
   done = true;
+  clearInterval(progress);
   await Promise.all(riderLoops);
-  return { orders, delivered: count(), leftovers: delivered.size - count(), violations };
+  return { orders, delivered: count(), leftovers: delivered.size - count(), violations, retries, seconds: Math.round((Date.now() - started) / 1000) };
 }
 
 if (process.argv[1]?.endsWith('simulate.js')) console.log(await run());
