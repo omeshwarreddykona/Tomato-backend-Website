@@ -17,6 +17,14 @@ export async function tx(fn) {
   return out;
 }
 
+let surgeCache = { at: 0, value: false };
+async function isSurge() {
+  if (Date.now() - surgeCache.at < 1500) return surgeCache.value;
+  const value = await Order.countDocuments({ status: 'READY', riderId: null }) > Number(process.env.SURGE_AT || 20);
+  surgeCache = { at: Date.now(), value };
+  return value;
+}
+
 export async function release(filter, status) {
   const offer = await tx(async session => {
     const o = await Offer.findOneAndUpdate({ ...filter, status: 'PENDING', live: true },
@@ -34,10 +42,10 @@ export async function dispatch(orderId) {
   const open = { _id: orderId, status: 'READY', riderId: null };
   const order = await Order.findOne(open).lean();
   if (!order || await Offer.exists({ orderId, live: true })) return;
-  await Order.updateOne(open, { dispatchAt: new Date(Date.now() + (Date.now() - (order.readyAt ?? Date.now()) > 120_000 ? 30_000 : 3_000)) });
+  await Order.updateOne(open, { dispatchAt: new Date(Date.now() + (Date.now() - (order.readyAt ?? Date.now()) > 120_000 ? 30_000 : 1_000)) });
 
   // Surge: many orders waiting, so search wider and share trips
-  const surge = await Order.countDocuments({ status: 'READY', riderId: null }) > Number(process.env.SURGE_AT || 20);
+  const surge = await isSurge();
   const near = await redis.geosearch('riders:geo', 'FROMLONLAT', ...order.pickup,
     'BYRADIUS', surge ? 8 : 5, 'km', 'ASC');
   if (!near.length) return;
@@ -94,5 +102,5 @@ export async function startWorker() {
     if (job.name === 'expire') return void await release({ _id: job.data.offerId, expiresAt: { $lte: new Date(Date.now() + 500) } }, 'EXPIRED');
     return dispatch(job.data.orderId);
   }, { connection: redis, concurrency: 20 }).on('failed', (j, e) => console.error(j?.name, e.message));
-  await queue.upsertJobScheduler('sweep', { every: 2000 }, { name: 'sweep' });
+  await queue.upsertJobScheduler('sweep', { every: 1000 }, { name: 'sweep' });
 }
