@@ -19,7 +19,7 @@ export async function tx(fn) {
 
 let surgeCache = { at: 0, value: false };
 async function isSurge() {
-  if (Date.now() - surgeCache.at < 1500) return surgeCache.value;
+  if (Date.now() - surgeCache.at < 2000) return surgeCache.value;
   const value = await Order.countDocuments({ status: 'READY', riderId: null }) > Number(process.env.SURGE_AT || 20);
   surgeCache = { at: Date.now(), value };
   return value;
@@ -42,7 +42,7 @@ export async function dispatch(orderId) {
   const open = { _id: orderId, status: 'READY', riderId: null };
   const order = await Order.findOne(open).lean();
   if (!order || await Offer.exists({ orderId, live: true })) return;
-  await Order.updateOne(open, { dispatchAt: new Date(Date.now() + (Date.now() - (order.readyAt ?? Date.now()) > 120_000 ? 30_000 : 1_000)) });
+  await Order.updateOne(open, { dispatchAt: new Date(Date.now() + (Date.now() - (order.readyAt ?? Date.now()) > 120_000 ? 30_000 : 3_000)) });
 
   // Surge: many orders waiting, so search wider and share trips
   const surge = await isSurge();
@@ -91,7 +91,14 @@ async function sweep() {
   for (const o of expired) await release({ _id: o._id }, 'EXPIRED');
   const waiting = await Order.find({ status: 'READY', riderId: null, dispatchAt: { $lte: now } })
     .sort({ dispatchAt: 1 }).limit(500).select('_id').lean();
-  if (waiting.length) await queue.addBulk(waiting.map(o => ({ name: 'dispatch', data: { orderId: String(o._id) } })));
+  if (waiting.length) {
+    const bucket = Math.floor(Date.now() / 3000);
+    await queue.addBulk(waiting.map(o => ({
+      name: 'dispatch',
+      data: { orderId: String(o._id) },
+      opts: { jobId: `${o._id}-${bucket}` }
+    })));
+  }
   const stale = await redis.zrangebyscore('riders:seen', 0, Date.now() - 60_000, 'LIMIT', 0, 1000);
   if (stale.length) await redis.multi().zrem('riders:geo', ...stale).zrem('riders:seen', ...stale).exec();
 }
@@ -102,5 +109,5 @@ export async function startWorker() {
     if (job.name === 'expire') return void await release({ _id: job.data.offerId, expiresAt: { $lte: new Date(Date.now() + 500) } }, 'EXPIRED');
     return dispatch(job.data.orderId);
   }, { connection: redis, concurrency: 20 }).on('failed', (j, e) => console.error(j?.name, e.message));
-  await queue.upsertJobScheduler('sweep', { every: 1000 }, { name: 'sweep' });
+  await queue.upsertJobScheduler('sweep', { every: 2000 }, { name: 'sweep' });
 }
