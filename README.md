@@ -11,7 +11,7 @@
 ![BullMQ](https://img.shields.io/badge/Queue-BullMQ-ff4b2b)
 ![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
 
-### 🔴 [Live API](https://tomato-live-backend-0jig.onrender.com) · 📘 [Swagger UI](https://tomato-live-backend-0jig.onrender.com/docs) · **Spec:** [openapi.json](openapi.json)
+### 🔴 [Live API](https://tomato-backend-website.onrender.com) · 📘 [Swagger UI](https://tomato-backend-website.onrender.com/docs) · **Spec:** [openapi.json](openapi.json)
 
 </div>
 
@@ -20,12 +20,27 @@
 ## 🎯 The problem
 A city with 50,000 food orders a day needs a free rider assigned within seconds, with **no order given to two riders**, **no rider over capacity**, and live tracking for the customer.
 
+## ✅ Requirements coverage
+| Requirement | Implementation |
+|---|---|
+| M1 Auth and roles | JWT for customer, restaurant, rider, admin; Zod validation; one error format |
+| M2 State machine | Legal transitions only; idempotent order creation |
+| M3 Rider locations | Redis GEO; offline after 60 s of silence |
+| M4 Dispatch | BullMQ worker, nearest free rider, 30 s offers, capacity limit |
+| M5 Live tracking | Server-Sent Events with location, status and ETA |
+| M6 Payments | Signed webhook, processed once; accept only after payment |
+| M7 AI support | Tool calling on real order data (Groq), template fallback, delay reasons |
+| G1 Race tests | `test/race.test.js` (set `BASE_URL`) |
+| G2 Simulator | `scripts/simulate.js`: 200 orders, 100 riders |
+| Bonus: batching | With `BATCHING=true`, prefers a rider already collecting from the same restaurant for a nearby drop |
+| Bonus: surge | Above 20 waiting orders, searches 8 km and enables batching |
+| Bonus: rate limiting | On login and support routes |
+
 ## 📊 Test results
 | Test | Result |
 |---|---|
-| Requirement checks (`npm run smoke`) | **14 / 14 passed** |
-| Load: 200 orders, 100 riders (Atlas + Redis Cloud, app run locally) | **200 delivered, 0 violations** |
-| Load: 300 orders, 100 riders (local MongoDB + Redis) | **300 delivered, 0 violations** |
+| Requirement checks (`npm run smoke`), app run locally with Atlas + Redis Cloud | **14 / 14 passed** |
+| Load: 300 orders, 100 riders, local MongoDB + Redis | **300 delivered, 0 violations** |
 
 ## 🏗️ Architecture
 ```mermaid
@@ -107,6 +122,8 @@ sequenceDiagram
 | GET | `/api/admin/delays`, `/api/admin/stats` | Operations |
 | POST | `/api/eval/actors` | Test data (`EVAL_HOOKS=true`) |
 
+Admin routes need a user whose `role` is set to `admin` in the database.
+
 Errors: `{ "error": { "code": "...", "message": "..." } }`
 </details>
 
@@ -125,6 +142,8 @@ Idempotency-Key: 7f3c9a12-demo
 
 ## 🚀 Run it
 ```bash
+git clone https://github.com/omeshwarreddykona/Tomato-backend-Website.git
+cd Tomato-backend-Website
 npm install
 cp .env.example .env   # fill in your values
 npm run dev
@@ -186,7 +205,7 @@ ETA uses straight-line distance at 20 km/h. Order batching is simple and does no
 
 <div align="center">
 
-**Built by Kona Omeshwar Reddy** · [GitHub](https://github.com/omeshwarreddykona)
+**Built by Kona Omeshwar Reddy** · [Repository](https://github.com/omeshwarreddykona/Tomato-backend-Website)
 
 <img src="https://capsule-render.vercel.app/api?type=waving&color=0:ff416c,100:ff4b2b&height=100&section=footer" width="100%" alt=""/>
 </div>
