@@ -32,6 +32,7 @@ const order = new Schema({
 order.index({ customerId: 1, idemKey: 1 }, { unique: true });
 order.index({ status: 1, riderId: 1, dispatchAt: 1 });
 order.index({ riderId: 1, status: 1 });
+order.index({ restaurantId: 1, status: 1, riderId: 1 }); // speeds up batching peer lookup
 export const Order = model('Order', order);
 
 const offer = new Schema({
