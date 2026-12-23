@@ -8,6 +8,7 @@ post /api/orders/{id}/status
 get /api/orders/{id}/track
 post /api/riders/{id}/location
 get /api/riders/{id}/offers
+get /api/riders/{id}/route
 post /api/riders/{id}/offers/{offerId}/accept
 post /api/riders/{id}/offers/{offerId}/reject
 post /api/payments/webhook

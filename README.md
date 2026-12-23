@@ -246,7 +246,7 @@ The API keeps no session state and events go through Redis pub/sub, so you can r
 
 ## ⚠️ Known limits
 - ETA uses straight-line distance at 20 km/h.
-- Batching is simple and does not plan two-stop routes.
+- Batching is simple and chooses riders by restaurant and drop distance; GET /api/riders/:id/route gives the stop order.
 - Support answers use a template unless an AI key is set.
 - The free hosting tier sleeps when idle and is not sized for heavy traffic.
 
