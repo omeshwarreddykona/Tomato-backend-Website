@@ -31,7 +31,9 @@ export async function answer(question, lookup) {
     const reply = (await call('none')).content;
     const wrong = ['PLACED', 'ACCEPTED', 'READY', 'PICKED.UP', 'DELIVERED', 'CANCELLED']
       .some(s => !new RegExp(s).test(order.status) && new RegExp(`\\b${s}\\b`, 'i').test(reply));
-    return reply && !wrong ? { ...fallback, answer: reply, source: 'ai' } : fallback;
+    // The only number the model was given is the ETA, so any other number is invented
+    const madeUp = (reply?.match(/\d+/g) ?? []).some(n => eta == null || Number(n) !== eta);
+    return reply && !wrong && !madeUp ? { ...fallback, answer: reply, source: 'ai' } : fallback;
   } catch (e) {
     console.error('AI fallback:', e.message);
     return fallback;
