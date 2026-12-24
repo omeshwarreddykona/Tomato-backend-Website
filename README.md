@@ -13,7 +13,7 @@
 
 ### 🔴 [Live API](https://tomato-backend-website.onrender.com) · 📘 [Swagger UI](https://tomato-backend-website.onrender.com/docs) · 🏗️ [Architecture](ARCHITECTURE.md) · 📄 [OpenAPI spec](openapi.json)
 
-**Live on Render · 0 double assignments · 0 capacity breaches · Grounded AI support**
+**300/300 orders delivered live on Render · 0 double assignments · 0 capacity breaches · 0 retries**
 
 </div>
 
@@ -23,43 +23,43 @@
 [Overview](#-overview) · [Requirements](#-requirements-coverage) · [Results](#-test-results) · [Architecture](#%EF%B8%8F-architecture) · [Dispatch](#-how-dispatch-works) · [Design](#%EF%B8%8F-engineering-decisions) · [API](#-api) · [Run it](#-run-it) · [Scaling](#-complexity-and-scaling) · [Limits](#%EF%B8%8F-known-limits) · [Contributor](#-contributor)
 
 ## 🎯 Overview
-A city with 50,000 food orders a day needs a free rider assigned within seconds. Tomato Live is a backend that guarantees three things:
+When a city handles 50,000 food orders a day, every ready order needs the nearest free rider within seconds—without double assignments or overloaded riders. Tomato Live focuses on three guarantees:
 
 | 🔒 One order, one rider | 🎒 Capacity respected | 📍 Live tracking |
 |---|---|---|
-| Parallel workers cannot assign the same order twice | A rider never carries more than their limit | Customers see location, status and ETA as they change |
+| Parallel workers cannot assign the same order twice | A rider never carries more than their limit | Customers follow location, status, and ETA as they update |
 
-**In brief:** a customer places an order, pays, and the restaurant prepares it. When it is `READY`, a queue worker offers it to the nearest free rider, who has 30 seconds to accept. The customer then follows the rider live.
+A customer places an order, pays, and the restaurant prepares it. Once marked `READY`, a queue worker offers it to the nearest free rider, who has 30 seconds to accept. From there, the customer tracks the rider live until delivery.
 
 ## ✅ Requirements coverage
 | Requirement | Implementation |
 |---|---|
-| M1 Auth and roles | JWT for customer, restaurant, rider, admin; Zod validation; one error format |
+| M1 Auth and roles | JWT for customer, restaurant, rider, and admin; Zod validation; single error format |
 | M2 State machine | Legal transitions only; idempotent order creation |
-| M3 Rider locations | Redis GEO + `riders:seen` sorted set; offline after 60 s of silence |
-| M4 Dispatch | BullMQ worker, nearest free rider, 30 s offers, capacity limit |
-| M5 Live tracking | Server-Sent Events with location (`{ lat, lng }`), status and ETA |
+| M3 Rider locations | Redis GEO + `riders:seen` timestamps; offline after 60 s of silence |
+| M4 Dispatch | BullMQ worker, nearest free rider, 30 s offers, capacity enforcement |
+| M5 Live tracking | Server-Sent Events with `{ lat, lng }`, status, and updating ETA |
 | M6 Payments | Signed HMAC-SHA256 webhook, processed once; accept only after payment |
-| M7 AI support | Tool calling on real order data (Groq), template fallback, delay reasons |
+| M7 AI support | Groq tool calling on real order data, template fallback, delay reasons |
 | G1 Race tests | `test/race.test.js` (set `BASE_URL`) |
-| G2 Simulator | `scripts/simulate.js`: 200 orders, 100 moving riders |
-| ⭐ Batching | With `BATCHING=true`, prefers a rider already collecting from the same restaurant for a nearby drop |
+| G2 Simulator | `scripts/simulate.js`: 200 orders and 100 moving riders |
+| ⭐ Batching | With `BATCHING=true`, prefers a rider already picking up from the same restaurant for a nearby drop |
 | ⭐ Surge | Above `SURGE_AT` (default 20) waiting orders, widens search from 5 km to 8 km and enables batching |
-| ⭐ Rate limiting | On `/api/auth` (20/min) and `/api/support/ask` (30/min) |
+| ⭐ Rate limiting | Applied on `/api/auth` (20/min) and `/api/support/ask` (30/min) |
 
 ## 📊 Test results
 | Test | Where | Result |
 |---|---|---|
 | Smoke suite (`EXPECT_AI=1 npm run smoke`, incl. 30 s late-accept `409`) | Live on Render | ✅ **14/14 passed** |
-| Live contract + SSE + AI + auth check | Live on Render | ✅ **30/30 passed** |
-| Dispatch race: 30 orders, 8 riders (`test/race.test.js`) | Live on Render | ✅ **Passed (0 violations)** |
-| Load: 300 orders, 100 riders (after surge cache + sweep dedup) | Live on Render (free tier) | ⚠️ **286/300 in window · 0 violations · 0 retries · 201 s** |
-| Load: 300 orders, 100 riders | Local MongoDB + Redis | ✅ **300 delivered, 0 violations** |
+| Live contract + SSE + AI + auth checks | Live on Render | ✅ **30/30 passed** |
+| Dispatch race: 30 orders, 8 riders (`test/race.test.js`) | Live on Render | ✅ **Passed · 0 violations** |
+| Load: 300 orders, 100 riders | Live on Render (free tier) | ✅ **300/300 delivered · 0 violations · 0 retries · 217 s** |
+| Load: 300 orders, 100 riders | Local MongoDB + Redis | ✅ **300/300 delivered · 0 violations** |
 
-On Render's free tier (`0.1 CPU`), the simulator's order creation/payment/status ramp took ~81 s before the 120 s delivery timer started; once `READY`, the backend delivered 286 orders in ~91 s with zero double assignments, zero capacity breaches, and zero retries.
+On Render's free tier (`0.1 CPU`), all 300 orders finished with **0 double assignments, 0 capacity breaches, 0 retries, and 0 leftovers**—about **107 s** from first delivery to completion after the initial order-creation and payment ramp.
 
 ## 🏗️ Architecture
-See **[ARCHITECTURE.md](ARCHITECTURE.md)** for full module layout, schemas, indexes, and guarantees.
+For module details, schemas, indexes, and concurrency guarantees, see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ```mermaid
 flowchart LR
@@ -83,11 +83,11 @@ flowchart LR
 
 | Part | Job |
 |---|---|
-| **Express API** | Authentication, validation, orders, webhook, tracking stream |
-| **MongoDB** | Users, orders, offers and rider load, updated in transactions |
-| **Redis GEO** | Latest rider positions and nearby-rider search |
-| **BullMQ worker** | Dispatch, kept outside the HTTP request |
-| **Redis pub/sub** | Carries live events to every API instance |
+| **Express API** | Auth, validation, orders, webhook verification, and SSE tracking |
+| **MongoDB** | Users, orders, offers, and rider load updated in transactions |
+| **Redis GEO** | Latest rider positions and radius search |
+| **BullMQ worker** | Async dispatch kept out of the HTTP request path |
+| **Redis pub/sub** | Fans live order events out across API instances |
 
 ## 🔄 Order lifecycle
 ```mermaid
@@ -126,24 +126,24 @@ sequenceDiagram
   end
 ```
 
-1. **Search:** riders within 5 km (8 km in surge) are sorted by distance.
-2. **Filter:** offline (`> 60 s` silent), full, and already-tried riders (last 5 min) are skipped.
-3. **Reserve:** the offer and the capacity increment happen in one transaction.
-4. **Resolve:** accept assigns the rider; timeout (`30 s`) or reject frees capacity and re-queues.
-5. **Recover:** a sweeper runs every 2 s with 3 s bucketed `jobId` deduplication to recover missed jobs and evict stale riders.
+1. **Search:** riders within 5 km (8 km during surge) are returned sorted by distance.
+2. **Filter:** offline (`> 60 s` silent), full, and recently tried riders (last 5 min) are skipped.
+3. **Reserve:** creating the offer and incrementing rider load run in one transaction.
+4. **Resolve:** accepting assigns the rider; a 30 s timeout or rejection frees capacity and re-queues.
+5. **Recover:** a sweeper runs every 2 s with 3 s bucketed `jobId` deduplication to catch missed jobs and drop stale riders.
 
 ## 🛡️ Engineering decisions
 | Challenge | Solution |
 |---|---|
 | Two workers, one order | Partial unique index (`Offer.orderId` where `live: true`) + transactions |
-| Rider capacity | Atomic conditional increment (`load < capacity`) when offering |
-| Late accept | Rejected with `409`; order moves to another rider |
-| Lost / duplicate queue jobs | Sweeper every 2 s with 3 s bucketed `jobId` deduplication |
-| Duplicate orders | Unique `(customerId, idemKey)` index + `bodyHash` check |
+| Rider capacity | Atomic conditional increment (`load < capacity`) on offer creation |
+| Late accept | Rejected with `409`; offer expires and moves to the next rider |
+| Lost or duplicate queue jobs | Sweeper every 2 s with 3 s bucketed `jobId` deduplication |
+| Duplicate orders | Unique `(customerId, idemKey)` index + request `bodyHash` check |
 | Forged or replayed payments | HMAC-SHA256 on raw body, 5-minute window, unique `eventId` |
-| Offline riders | Excluded after 60 s of silence |
-| Surge query load | `isSurge()` cached for 2 s + batching index on `(restaurantId, status, riderId)` |
-| AI making things up | Forced tool call; reply rejected if it names another status or a number other than `etaMinutes` |
+| Offline riders | Filtered out after 60 s without a ping |
+| Surge & batching load | `isSurge()` cached 2 s + index on `(restaurantId, status, riderId)` |
+| AI hallucinations | Forced tool call; rejects replies naming another status or a number other than `etaMinutes` |
 
 ## 📘 API
 <details open>
@@ -160,7 +160,7 @@ sequenceDiagram
 | GET | `/api/orders/:id/track` | Live tracking (SSE) |
 | POST | `/api/riders/:id/location` | Rider location ping |
 | GET | `/api/riders/:id/offers` | Open offers (`{ offers: [{ offer_id, order_id }] }`) |
-| GET | `/api/riders/:id/route` | Planned stop order and ETA for active orders |
+| GET | `/api/riders/:id/route` | Stop order and ETA for active orders |
 | POST | `/api/riders/:id/offers/:offerId/accept` | Accept an offer |
 | POST | `/api/riders/:id/offers/:offerId/reject` | Reject an offer |
 | POST | `/api/payments/webhook` | Signed payment webhook |
@@ -176,7 +176,7 @@ Errors always follow: `{ "error": { "code": "...", "message": "..." } }`
 <details>
 <summary><b>SSE tracking channel (<code>GET /api/orders/:id/track</code>)</b></summary>
 
-Requires `Authorization: Bearer <token>` (or `?token=<jwt>`). Emits:
+Authenticate with `Authorization: Bearer <token>` (or `?token=<jwt>`). Events pushed:
 - `event: snapshot` — `{ "status", "location": { "lat", "lng" } | null, "etaMinutes": number | null }`
 - `event: assigned` — `{ "riderId" }`
 - `event: location` — `{ "location": { "lat", "lng" }, "etaMinutes" }`
@@ -198,7 +198,7 @@ Idempotency-Key: 7f3c9a12-demo
 </details>
 
 ## 🚀 Run it
-Needs Node 20.6+, MongoDB (replica set or Atlas) and Redis 6.2+.
+Requires Node 20.6+, MongoDB (replica set or Atlas), and Redis 6.2+.
 
 ```bash
 git clone https://github.com/omeshwarreddykona/Tomato-backend-Website.git
@@ -212,10 +212,10 @@ npm run simulate
 
 | Variable | Required | Purpose |
 |---|---|---|
-| `MONGO_URI`, `REDIS_URL` | ✅ | Data, locations and queue |
+| `MONGO_URI`, `REDIS_URL` | ✅ | Data, locations, and queue |
 | `JWT_SECRET`, `WEBHOOK_SECRET` | ✅ | Login tokens and payment signatures (`whsec_aiopen_r2_test` for evals) |
 | `EVAL_HOOKS` | for tests | Set `true` to enable `/api/eval/actors` |
-| `GROQ_API_KEY` | optional | AI support; template answers without it |
+| `GROQ_API_KEY` | optional | AI support; falls back to template without it |
 | `GROQ_URL` | optional | Default `https://api.groq.com/openai/v1/chat/completions` |
 | `AI_MODEL` | optional | Groq model, default `openai/gpt-oss-20b` |
 | `BATCHING` | optional | `true` groups nearby orders |
@@ -223,35 +223,35 @@ npm run simulate
 | `RUN_WORKER` | optional | `false` runs an API-only instance |
 | `PORT` | optional | Default `3000` |
 
-`scripts/cleanup.js` counts unfinished test orders; add `--apply` to cancel them.
+`scripts/cleanup.js` counts unfinished test orders; pass `--apply` to cancel them.
 
 ## 🧭 Try it step by step
-Use **Authorize** in Swagger to paste a token.
+Paste a JWT token via **Authorize** in Swagger:
 
-1. `POST /api/eval/actors` creates riders, restaurants and customers with tokens.
-2. As a rider, `POST /api/riders/{id}/location`.
-3. As the customer, `POST /api/orders` with an `Idempotency-Key`.
-4. Send the signed payment webhook (`scripts/smoke.js` shows how).
-5. As the restaurant, set status `ACCEPTED`, then `READY`.
-6. As the rider, `GET .../offers` and accept within 30 seconds.
-7. As the customer, open `.../track` for live updates.
-8. As the rider, set `PICKED_UP`, then `DELIVERED`.
+1. `POST /api/eval/actors` creates riders, restaurants, and customers with tokens.
+2. As a rider, ping `POST /api/riders/{id}/location`.
+3. As the customer, place `POST /api/orders` with an `Idempotency-Key`.
+4. Send the signed payment webhook (`scripts/smoke.js` shows the exact signing format).
+5. As the restaurant, update status to `ACCEPTED`, then `READY`.
+6. As the rider, check `GET .../offers` and accept within 30 seconds.
+7. As the customer, open `.../track` to stream live updates.
+8. As the rider, move status to `PICKED_UP`, then `DELIVERED`.
 
 ## 📁 Project structure
 ```text
 src/
-  models/       data schemas and indexes          (Model)
-  controllers/  one file per resource             (Controller)
-  routes/       URL to controller mapping
-  services/     dispatch worker, events, AI support
-  middleware/   auth and error format
-  utils/        state machine, signatures, ETA
-  config/       OpenAPI spec
-scripts/        smoke, simulate, verify, cleanup
-test/           unit and race tests
-ARCHITECTURE.md detailed design and guarantees
+  models/         data schemas and indexes          (Model)
+  controllers/    one file per resource             (Controller)
+  routes/         URL to controller mapping
+  services/       dispatch worker, events, AI support
+  middleware/     auth and error format
+  utils/          state machine, signatures, ETA
+  config/         OpenAPI spec
+scripts/          smoke, simulate, verify, cleanup
+test/             unit and race tests
+ARCHITECTURE.md   detailed design and guarantees
 ```
-This is an API, so the **View** is the JSON response and the Swagger page.
+Because this is a backend API, the **View** is the JSON response and Swagger UI.
 
 ## ⚡ Complexity and scaling
 | Operation | Cost |
@@ -262,14 +262,14 @@ This is an API, so the **View** is the JSON response and the Swagger page.
 | Price an order | O(menu + items), using a `Map` |
 | Order and offer lookups | Indexed, O(log n) |
 
-The API keeps no session state and events go through Redis pub/sub, so you can run multiple instances behind a load balancer; set `RUN_WORKER=false` on API-only instances. Rate limits are per instance. For city-scale traffic, use paid MongoDB/Redis tiers and split GEO keys by zone.
+The API holds no session state and routes live events through Redis pub/sub, so multiple instances can run behind a load balancer (set `RUN_WORKER=false` on API-only nodes). Rate limits are per instance. For full city scale, use paid MongoDB/Redis tiers and shard GEO keys by zone.
 
 ## ⚠️ Known limits
 - ETA uses straight-line distance at 20 km/h rather than road-network routing.
-- Batching chooses riders by same restaurant and drop-off distance (`<= 2 km`); `GET /api/riders/:id/route` returns the stop order.
+- Batching picks riders by same restaurant and nearby drop-off (`<= 2 km`); `GET /api/riders/:id/route` returns the stop order.
 - Behind Cloudflare + Render proxies, `trust proxy: 1` can spread rapid bursts across edge IPs before hitting `429`.
-- `X-Signature` expects standard `t=<unix>,v1=<hex>` without spaces after the comma.
-- Support answers fall back to a template when `GROQ_API_KEY` is unset or a hallucination guard rejects a reply.
+- `X-Signature` expects `t=<unix>,v1=<hex>` without spaces after the comma.
+- Support answers fall back to a template if `GROQ_API_KEY` is unset or a guard check rejects a reply.
 - Free-tier hosting sleeps when idle and throttles CPU under sudden bursts.
 
 ## 👤 Contributor
