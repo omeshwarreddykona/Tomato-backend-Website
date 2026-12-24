@@ -1,93 +1,45 @@
-import { bus } from '../services/events.js';
-import crypto from 'node:crypto';
-import { z } from 'zod';
-import { Restaurant, Rider, Order, Offer } from '../models/index.js';
-import { queue, tx } from '../services/dispatch.js';
-import { canMove } from '../utils/logic.js';
-import { fail, oid, point, viewable, snapshot } from '../utils/http.js';
+import { Order, Offer } from '../models/index.js';
+import { redis, tx, release } from '../services/dispatch.js';
+import { etaMinutes } from '../utils/logic.js';
+import { fail, oid, point } from '../utils/http.js';
 import { publish as emit } from '../services/events.js';
 
-export const create = async (req, res) => {
-    const key = z.string().min(8).max(100).parse(req.get('idempotency-key'));
-    const raw = req.body ?? {};
-    const b = z.object({ restaurantId: oid, dropoff: point.optional(),
-      items: z.array(z.object({ itemId: z.string(), qty: z.number().int().min(1).max(50) })).min(1).max(50)
-    }).parse({
-      restaurantId: raw.restaurantId ?? raw.restaurant_id,
-      dropoff: raw.dropoff ?? raw.delivery_location,
-      items: Array.isArray(raw.items ?? []) ? (raw.items ?? [{ id: 'item' }]).map(i => {
-        const id = i?.itemId ?? i?.item_id ?? i?.id ?? i?.name;
-        return { itemId: id == null ? id : String(id), qty: i?.qty ?? i?.quantity ?? 1 };
-      }) : raw.items
-    });
-    const bodyHash = crypto.createHash('sha256').update(JSON.stringify(b)).digest('hex');
-    const same = { customerId: req.user.id, idemKey: key };
-    const replay = o => {
-      if (o.bodyHash !== bodyHash) throw fail(409, 'Key reused with a different request');
-      res.status(200).json(o);
-    };
-    const old = await Order.findOne(same);
-    if (old) return replay(old);
-
-    const r = await Restaurant.findById(b.restaurantId).lean();
-    if (!r) throw fail(404, 'Restaurant not found');
-    const menu = new Map(r.menu.map(m => [m.itemId, m]));
-    const items = b.items.map(({ itemId, qty }) => {
-      const m = menu.get(itemId) ?? (r.openMenu && { name: itemId, price: 10000 });
-      if (!m) throw fail(422, `Unknown item ${itemId}`);
-      return { itemId, qty, name: m.name, price: m.price };
-    });
-    const total = items.reduce((s, i) => s + i.price * i.qty, 0);
-    try {
-      res.status(201).json(await Order.create({ ...same, bodyHash, items, total,
-        restaurantId: r._id, pickup: r.location, dropoff: b.dropoff ?? r.location }));
-    } catch (e) {
-      if (e.code !== 11000) throw e;
-      replay(await Order.findOne(same));
+export const location = async (req, res) => {
+    const location = point.parse(req.body?.location ?? req.body);
+    await redis.pipeline().geoadd('riders:geo', ...location, req.user.id)
+      .zadd('riders:seen', Date.now(), req.user.id).exec();
+    const active = await Order.find({ riderId: req.user.id, status: { $in: ['READY', 'PICKED_UP'] } }).lean();
+    for (const o of active) {
+      const path = o.status === 'READY' ? [location, o.pickup, o.dropoff] : [location, o.dropoff];
+      emit(o._id, 'location', { location: { lat: location[1], lng: location[0] }, etaMinutes: etaMinutes(...path) });
     }
+    res.sendStatus(204);
   };
 
-export const updateStatus = async (req, res) => {
-    const { status } = z.object({ status: z.enum(['ACCEPTED', 'READY', 'PICKED_UP', 'DELIVERED', 'CANCELLED']) }).parse(req.body);
-    const o = await viewable(req.params.id, req.user);
-    if (!canMove(o.status, status, req.user.role)) throw fail(409, `Cannot move ${o.status} to ${status}`);
-    if (status === 'ACCEPTED' && o.paymentStatus !== 'PAID') throw fail(409, 'Payment pending');
+export const offers = async (req, res) => {
+    const list = await Offer.find({ riderId: req.user.id, status: 'PENDING', expiresAt: { $gt: new Date() } }).lean();
+    res.json({ offers: list.map(o => ({ offer_id: o._id, order_id: o.orderId })) });
+  };
 
-    const updated = await tx(async session => {
-      const patch = { status, dispatchAt: new Date() };
-      const stamp = { ACCEPTED: 'acceptedAt', READY: 'readyAt', PICKED_UP: 'pickedAt', DELIVERED: 'deliveredAt' }[status];
-      if (stamp) patch[stamp] = new Date();
-      if (status === 'CANCELLED' && o.paymentStatus === 'PAID') patch.paymentStatus = 'REFUND_DUE';
-      const next = await Order.findOneAndUpdate(
-        { _id: o._id, status: o.status, paymentStatus: o.paymentStatus, riderId: o.riderId },
-        patch, { session, returnDocument: 'after' });
-      if (!next) throw fail(409, 'Order changed, retry');
-      if (status === 'DELIVERED' || status === 'CANCELLED') {
-        const offer = await Offer.findOneAndUpdate({ orderId: o._id, live: true },
-          { live: false, status: status === 'DELIVERED' ? 'COMPLETED' : 'CANCELLED' }, { session });
-        if (offer) await Rider.updateOne({ _id: offer.riderId }, { $inc: { load: -1 } }, { session });
-      }
-      return next;
+export const respond = async (req, res) => {
+    const _id = oid.parse(req.params.offerId), mine = { _id, riderId: req.user.id };
+    if (req.params.action === 'reject') {
+      if (!await release(mine, 'REJECTED')) throw fail(409, 'Offer no longer open');
+      return res.json({ rejected: true });
+    }
+    if (req.params.action !== 'accept') throw fail(404, 'Unknown action');
+    const done = await Offer.findOne({ ...mine, status: 'ACCEPTED' });
+    if (done) return res.json(done); // safe retry
+
+    const offer = await tx(async session => {
+      const o = await Offer.findOneAndUpdate({ ...mine, status: 'PENDING', live: true, expiresAt: { $gt: new Date() } },
+        { status: 'ACCEPTED' }, { session, returnDocument: 'after' });
+      if (!o) throw fail(409, 'Offer expired or taken');
+      const r = await Order.updateOne({ _id: o.orderId, status: 'READY', riderId: null },
+        { riderId: req.user.id, assignedAt: new Date() }, { session });
+      if (!r.modifiedCount) throw fail(409, 'Order unavailable');
+      return o;
     });
-    // The sweeper re-queues if this add is lost
-    if (status === 'READY') await queue.add('dispatch', { orderId: String(o._id) });
-    if (status === 'DELIVERED' || status === 'CANCELLED') queue.add('sweep', {}).catch(() => {});
-    emit(o._id, 'status', { status });
-    res.json(updated);
-  };
-
-export const get = async (req, res) => {
-    const o = await viewable(req.params.id, req.user);
-    res.json({ id: o._id, ...o });
-  };
-
-export const track = async (req, res) => {
-    const id = String((await viewable(req.params.id, req.user))._id);
-    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
-    const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    const listener = e => send(e.event, e.data);
-    bus.on(id, listener);
-    const beat = setInterval(() => res.write(': ping\n\n'), 15_000);
-    req.on('close', () => { clearInterval(beat); bus.off(id, listener); });
-    send('snapshot', await snapshot(await Order.findById(id).lean()));
+    emit(offer.orderId, 'assigned', { riderId: req.user.id });
+    res.json(offer);
   };
