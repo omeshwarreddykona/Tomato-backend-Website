@@ -11,7 +11,7 @@ export const location = async (req, res) => {
     const active = await Order.find({ riderId: req.user.id, status: { $in: ['READY', 'PICKED_UP'] } }).lean();
     for (const o of active) {
       const path = o.status === 'READY' ? [location, o.pickup, o.dropoff] : [location, o.dropoff];
-      emit(o._id, 'location', { location, etaMinutes: etaMinutes(...path) });
+      emit(o._id, 'location', { location: { lat: location[1], lng: location[0] }, etaMinutes: etaMinutes(...path) });
     }
     res.sendStatus(204);
   };
