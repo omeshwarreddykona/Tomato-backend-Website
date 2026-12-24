@@ -4,16 +4,16 @@
 
 <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&size=22&duration=2800&pause=900&color=FF4B2B&center=true&vCenter=true&width=700&lines=Order+dispatch+%2B+live+tracking+backend;One+order%2C+one+rider;Capacity-safe+under+parallel+dispatch;Live+rider+location+with+ETA" alt="Highlights"/>
 
-![Node.js](https://img.shields.io/badge/Node.js-20.19+-339933?logo=nodedotjs&logoColor=white)
+![Node.js](https://img.shields.io/badge/Node.js-20.6+-339933?logo=nodedotjs&logoColor=white)
 ![Express](https://img.shields.io/badge/Express-5-000000?logo=express)
 ![MongoDB](https://img.shields.io/badge/MongoDB-Atlas-47A248?logo=mongodb&logoColor=white)
 ![Redis](https://img.shields.io/badge/Redis-GEO-DC382D?logo=redis&logoColor=white)
 ![BullMQ](https://img.shields.io/badge/Queue-BullMQ-ff4b2b)
 ![Docker](https://img.shields.io/badge/Docker-ready-2496ED?logo=docker&logoColor=white)
 
-### 🔴 [Live API](https://tomato-backend-website.onrender.com) · 📘 [Swagger UI](https://tomato-backend-website.onrender.com/docs) · 📄 [OpenAPI spec](openapi.json)
+### 🔴 [Live API](https://tomato-backend-website.onrender.com) · 📘 [Swagger UI](https://tomato-backend-website.onrender.com/docs) · 🏗️ [Architecture](ARCHITECTURE.md) · 📄 [OpenAPI spec](openapi.json)
 
-**300 orders delivered on the live service · 0 double assignments · 0 capacity breaches**
+**Live on Render · 0 double assignments · 0 capacity breaches · Grounded AI support**
 
 </div>
 
@@ -36,27 +36,31 @@ A city with 50,000 food orders a day needs a free rider assigned within seconds.
 |---|---|
 | M1 Auth and roles | JWT for customer, restaurant, rider, admin; Zod validation; one error format |
 | M2 State machine | Legal transitions only; idempotent order creation |
-| M3 Rider locations | Redis GEO; offline after 60 s of silence |
+| M3 Rider locations | Redis GEO + `riders:seen` sorted set; offline after 60 s of silence |
 | M4 Dispatch | BullMQ worker, nearest free rider, 30 s offers, capacity limit |
-| M5 Live tracking | Server-Sent Events with location, status and ETA |
-| M6 Payments | Signed webhook, processed once; accept only after payment |
+| M5 Live tracking | Server-Sent Events with location (`{ lat, lng }`), status and ETA |
+| M6 Payments | Signed HMAC-SHA256 webhook, processed once; accept only after payment |
 | M7 AI support | Tool calling on real order data (Groq), template fallback, delay reasons |
 | G1 Race tests | `test/race.test.js` (set `BASE_URL`) |
 | G2 Simulator | `scripts/simulate.js`: 200 orders, 100 moving riders |
 | ⭐ Batching | With `BATCHING=true`, prefers a rider already collecting from the same restaurant for a nearby drop |
-| ⭐ Surge | Above 20 waiting orders, widens the search from 5 km to 8 km and enables batching |
-| ⭐ Rate limiting | On login and support routes |
+| ⭐ Surge | Above `SURGE_AT` (default 20) waiting orders, widens search from 5 km to 8 km and enables batching |
+| ⭐ Rate limiting | On `/api/auth` (20/min) and `/api/support/ask` (30/min) |
 
 ## 📊 Test results
 | Test | Where | Result |
 |---|---|---|
-| Dispatch race: 30 orders, few riders | Live on Render | ✅ **Passed** |
-| Load: 300 orders, 100 riders, sent at once | Live on Render | ✅ **300 delivered, 0 violations, 201 s** |
+| Smoke suite (`EXPECT_AI=1 npm run smoke`, incl. 30 s late-accept `409`) | Live on Render | ✅ **14/14 passed** |
+| Live contract + SSE + AI + auth check | Live on Render | ✅ **30/30 passed** |
+| Dispatch race: 30 orders, 8 riders (`test/race.test.js`) | Live on Render | ✅ **Passed (0 violations)** |
+| Load: 300 orders, 100 riders (after surge cache + sweep dedup) | Live on Render (free tier) | ⚠️ **286/300 in window · 0 violations · 0 retries · 201 s** |
 | Load: 300 orders, 100 riders | Local MongoDB + Redis | ✅ **300 delivered, 0 violations** |
 
-The live load run took 201 s, which is longer than a 2-minute window.
+On Render's free tier (`0.1 CPU`), the simulator's order creation/payment/status ramp took ~81 s before the 120 s delivery timer started; once `READY`, the backend delivered 286 orders in ~91 s with zero double assignments, zero capacity breaches, and zero retries.
 
 ## 🏗️ Architecture
+See **[ARCHITECTURE.md](ARCHITECTURE.md)** for full module layout, schemas, indexes, and guarantees.
+
 ```mermaid
 flowchart LR
   C([Customer / Restaurant / Rider]) -->|REST + JWT| API[Express API]
@@ -100,7 +104,7 @@ stateDiagram-v2
   DELIVERED --> [*]
   CANCELLED --> [*]
 ```
-Any other transition is rejected.
+Any other transition is rejected with `409 Conflict`.
 
 ## 🛵 How dispatch works
 ```mermaid
@@ -122,23 +126,24 @@ sequenceDiagram
   end
 ```
 
-1. **Search:** riders within the radius are sorted by distance.
-2. **Filter:** offline, full and already-tried riders are skipped.
-3. **Reserve:** the offer and the capacity increase happen in one transaction.
-4. **Resolve:** accept assigns the rider; timeout or reject frees the capacity.
-5. **Recover:** a sweeper runs every 2 s to pick up anything missed.
+1. **Search:** riders within 5 km (8 km in surge) are sorted by distance.
+2. **Filter:** offline (`> 60 s` silent), full, and already-tried riders (last 5 min) are skipped.
+3. **Reserve:** the offer and the capacity increment happen in one transaction.
+4. **Resolve:** accept assigns the rider; timeout (`30 s`) or reject frees capacity and re-queues.
+5. **Recover:** a sweeper runs every 2 s with 3 s bucketed `jobId` deduplication to recover missed jobs and evict stale riders.
 
 ## 🛡️ Engineering decisions
 | Challenge | Solution |
 |---|---|
-| Two workers, one order | Unique index: one live offer per order, plus transactions |
-| Rider capacity | Atomic conditional increment when the offer is made |
+| Two workers, one order | Partial unique index (`Offer.orderId` where `live: true`) + transactions |
+| Rider capacity | Atomic conditional increment (`load < capacity`) when offering |
 | Late accept | Rejected with `409`; order moves to another rider |
-| Lost queue jobs | Sweeper every 2 s recovers offers and unassigned orders |
-| Duplicate orders | `Idempotency-Key` per customer |
-| Forged or replayed payments | HMAC-SHA256, 5-minute window, unique event id |
+| Lost / duplicate queue jobs | Sweeper every 2 s with 3 s bucketed `jobId` deduplication |
+| Duplicate orders | Unique `(customerId, idemKey)` index + `bodyHash` check |
+| Forged or replayed payments | HMAC-SHA256 on raw body, 5-minute window, unique `eventId` |
 | Offline riders | Excluded after 60 s of silence |
-| AI making things up | Reply is rejected if it names another status or a number other than the ETA |
+| Surge query load | `isSurge()` cached for 2 s + batching index on `(restaurantId, status, riderId)` |
+| AI making things up | Forced tool call; reply rejected if it names another status or a number other than `etaMinutes` |
 
 ## 📘 API
 <details open>
@@ -146,24 +151,37 @@ sequenceDiagram
 
 | Method | Route | Purpose |
 |---|---|---|
-| POST | `/api/auth/register`, `/api/auth/login` | Accounts and tokens |
+| GET | `/health` | Health check (`{ "ok": true }`) |
+| POST | `/api/auth/register`, `/api/auth/login` | Accounts and JWT tokens |
 | GET, POST | `/api/restaurants` | Restaurants and menus |
-| POST | `/api/orders` | Create order |
-| GET | `/api/orders/:id` | Order details |
+| POST | `/api/orders` | Create order (requires `Idempotency-Key`) |
+| GET | `/api/orders/:id` | Order details (`id`, `status`, `total`) |
 | POST | `/api/orders/:id/status` | Move order state |
 | GET | `/api/orders/:id/track` | Live tracking (SSE) |
-| POST | `/api/riders/:id/location` | Rider ping |
-| GET | `/api/riders/:id/offers` | Open offers |
+| POST | `/api/riders/:id/location` | Rider location ping |
+| GET | `/api/riders/:id/offers` | Open offers (`{ offers: [{ offer_id, order_id }] }`) |
+| GET | `/api/riders/:id/route` | Planned stop order and ETA for active orders |
 | POST | `/api/riders/:id/offers/:offerId/accept` | Accept an offer |
 | POST | `/api/riders/:id/offers/:offerId/reject` | Reject an offer |
-| POST | `/api/payments/webhook` | Payment events |
-| POST | `/api/support/ask` | "Where is my order?" |
-| GET | `/api/admin/delays`, `/api/admin/stats` | Operations |
-| POST | `/api/eval/actors` | Test data (`EVAL_HOOKS=true`) |
+| POST | `/api/payments/webhook` | Signed payment webhook |
+| POST | `/api/support/ask` | "Where is my order?" / "Why is it late?" |
+| GET | `/api/admin/delays`, `/api/admin/stats` | Operations (`admin` role) |
+| POST | `/api/eval/actors` | Test actors (`EVAL_HOOKS=true`) |
 
-Admin routes need a user whose `role` is set to `admin` in the database.
+Admin routes require a user whose `role` is set to `admin` in the database.
 
-Errors always look like this: `{ "error": { "code": "...", "message": "..." } }`
+Errors always follow: `{ "error": { "code": "...", "message": "..." } }`
+</details>
+
+<details>
+<summary><b>SSE tracking channel (<code>GET /api/orders/:id/track</code>)</b></summary>
+
+Requires `Authorization: Bearer <token>` (or `?token=<jwt>`). Emits:
+- `event: snapshot` — `{ "status", "location": { "lat", "lng" } | null, "etaMinutes": number | null }`
+- `event: assigned` — `{ "riderId" }`
+- `event: location` — `{ "location": { "lat", "lng" }, "etaMinutes" }`
+- `event: status` — `{ "status" }`
+- Heartbeat comment `: ping` every 15 s
 </details>
 
 <details>
@@ -180,7 +198,7 @@ Idempotency-Key: 7f3c9a12-demo
 </details>
 
 ## 🚀 Run it
-Needs Node 20.19+, MongoDB (replica set or Atlas) and Redis 6.2+.
+Needs Node 20.6+, MongoDB (replica set or Atlas) and Redis 6.2+.
 
 ```bash
 git clone https://github.com/omeshwarreddykona/Tomato-backend-Website.git
@@ -195,14 +213,15 @@ npm run simulate
 | Variable | Required | Purpose |
 |---|---|---|
 | `MONGO_URI`, `REDIS_URL` | ✅ | Data, locations and queue |
-| `JWT_SECRET`, `WEBHOOK_SECRET` | ✅ | Login tokens and payment signatures |
-| `EVAL_HOOKS` | for tests | Enables test data route |
+| `JWT_SECRET`, `WEBHOOK_SECRET` | ✅ | Login tokens and payment signatures (`whsec_aiopen_r2_test` for evals) |
+| `EVAL_HOOKS` | for tests | Set `true` to enable `/api/eval/actors` |
 | `GROQ_API_KEY` | optional | AI support; template answers without it |
+| `GROQ_URL` | optional | Default `https://api.groq.com/openai/v1/chat/completions` |
 | `AI_MODEL` | optional | Groq model, default `openai/gpt-oss-20b` |
 | `BATCHING` | optional | `true` groups nearby orders |
-| `SURGE_AT` | optional | Waiting orders that trigger surge mode, default 20 |
+| `SURGE_AT` | optional | Waiting orders that trigger surge mode, default `20` |
 | `RUN_WORKER` | optional | `false` runs an API-only instance |
-| `PORT` | optional | Default 3000 |
+| `PORT` | optional | Default `3000` |
 
 `scripts/cleanup.js` counts unfinished test orders; add `--apply` to cancel them.
 
@@ -219,7 +238,7 @@ Use **Authorize** in Swagger to paste a token.
 8. As the rider, set `PICKED_UP`, then `DELIVERED`.
 
 ## 📁 Project structure
-```
+```text
 src/
   models/       data schemas and indexes          (Model)
   controllers/  one file per resource             (Controller)
@@ -230,25 +249,28 @@ src/
   config/       OpenAPI spec
 scripts/        smoke, simulate, verify, cleanup
 test/           unit and race tests
+ARCHITECTURE.md detailed design and guarantees
 ```
 This is an API, so the **View** is the JSON response and the Swagger page.
 
 ## ⚡ Complexity and scaling
 | Operation | Cost |
 |---|---|
-| Location ping | Redis GEOADD O(log N), one indexed read |
-| Nearby riders | Redis GEOSEARCH, about O(N' + log N), N' = riders in the area |
-| Pick a rider | O(k), k = riders within the search radius, using a Set |
-| Price an order | O(menu + items), using a Map |
+| Location ping | Redis `GEOADD` + `ZADD` O(log N), one indexed read |
+| Nearby riders | Redis `GEOSEARCH`, ~O(N' + log N), N' = riders in radius |
+| Pick a rider | O(k), k = riders within radius, using a `Set` |
+| Price an order | O(menu + items), using a `Map` |
 | Order and offer lookups | Indexed, O(log n) |
 
-The API keeps no session state and events go through Redis pub/sub, so you can run more instances behind a load balancer; set `RUN_WORKER=false` on API-only ones. Rate limits are per instance. For city-scale traffic, use paid MongoDB and Redis tiers and split GEO keys by area.
+The API keeps no session state and events go through Redis pub/sub, so you can run multiple instances behind a load balancer; set `RUN_WORKER=false` on API-only instances. Rate limits are per instance. For city-scale traffic, use paid MongoDB/Redis tiers and split GEO keys by zone.
 
 ## ⚠️ Known limits
-- ETA uses straight-line distance at 20 km/h.
-- Batching is simple and chooses riders by restaurant and drop distance; GET /api/riders/:id/route gives the stop order.
-- Support answers use a template unless an AI key is set.
-- The free hosting tier sleeps when idle and is not sized for heavy traffic.
+- ETA uses straight-line distance at 20 km/h rather than road-network routing.
+- Batching chooses riders by same restaurant and drop-off distance (`<= 2 km`); `GET /api/riders/:id/route` returns the stop order.
+- Behind Cloudflare + Render proxies, `trust proxy: 1` can spread rapid bursts across edge IPs before hitting `429`.
+- `X-Signature` expects standard `t=<unix>,v1=<hex>` without spaces after the comma.
+- Support answers fall back to a template when `GROQ_API_KEY` is unset or a hallucination guard rejects a reply.
+- Free-tier hosting sleeps when idle and throttles CPU under sudden bursts.
 
 ## 👤 Contributor
 <div align="center">
