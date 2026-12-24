@@ -20,7 +20,7 @@
 ---
 
 ## 📚 Contents
-[Overview](#-overview) · [Requirements](#-requirements-coverage) · [Results](#-test-results) · [Architecture](#%EF%B8%8F-architecture) · [Dispatch](#-how-dispatch-works) · [Design](#%EF%B8%8F-engineering-decisions) · [API](#-api) · [Run it](#-run-it) · [Scaling](#-complexity-and-scaling) · [Limits](#%EF%B8%8F-known-limits) · [Contributor](#-contributor)
+[Overview](#-overview) · [Requirements](#-requirements-coverage) · [Results](#-test-results) · [Architecture](#%EF%B8%8F-architecture) · [Dispatch](#-how-dispatch-works) · [Design](#%EF%B8%8F-engineering-decisions) · [API](#-api) · [Run it](#-run-it) · [Scaling](#-complexity-and-scaling) · [AI Usage](#-ai-usage-log) · [Limits](#%EF%B8%8F-known-limits) · [Contributor](#-contributor)
 
 ## 🎯 Overview
 When a city handles 50,000 food orders a day, every ready order needs the nearest free rider within seconds—without double assignments or overloaded riders. Tomato Live focuses on three guarantees:
@@ -59,7 +59,7 @@ A customer places an order, pays, and the restaurant prepares it. Once marked `R
 On Render's free tier (`0.1 CPU`), all 300 orders finished with **0 double assignments, 0 capacity breaches, 0 retries, and 0 leftovers**—about **107 s** from first delivery to completion after the initial order-creation and payment ramp.
 
 ## 🏗️ Architecture
-For module details, schemas, indexes, and concurrency guarantees, see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
+For module details, schemas, indexes, trade-offs, and concurrency guarantees, see **[ARCHITECTURE.md](ARCHITECTURE.md)**.
 
 ```mermaid
 flowchart LR
@@ -226,7 +226,7 @@ npm run simulate
 `scripts/cleanup.js` counts unfinished test orders; pass `--apply` to cancel them.
 
 ## 🧭 Try it step by step
-Paste a JWT token via **Authorize** in Swagger:
+No fixed seed accounts are stored in the repo—generate fresh tokens with `POST /api/eval/actors` (when `EVAL_HOOKS=true`) or register via `POST /api/auth/register`. Paste a JWT token via **Authorize** in Swagger:
 
 1. `POST /api/eval/actors` creates riders, restaurants, and customers with tokens.
 2. As a rider, ping `POST /api/riders/{id}/location`.
@@ -249,7 +249,7 @@ src/
   config/         OpenAPI spec
 scripts/          smoke, simulate, verify, cleanup
 test/             unit and race tests
-ARCHITECTURE.md   detailed design and guarantees
+ARCHITECTURE.md   detailed design, trade-offs, and guarantees
 ```
 Because this is a backend API, the **View** is the JSON response and Swagger UI.
 
@@ -263,6 +263,10 @@ Because this is a backend API, the **View** is the JSON response and Swagger UI.
 | Order and offer lookups | Indexed, O(log n) |
 
 The API holds no session state and routes live events through Redis pub/sub, so multiple instances can run behind a load balancer (set `RUN_WORKER=false` on API-only nodes). Rate limits are per instance. For full city scale, use paid MongoDB/Redis tiers and shard GEO keys by zone.
+
+## 🤖 AI usage log
+- **In-app AI (`POST /api/support/ask`):** Uses Groq (`openai/gpt-oss-20b`) with forced `get_order` tool calling so answers come only from live MongoDB/Redis state; a guard rejects invented statuses or numbers other than `etaMinutes` and falls back to a deterministic template.
+- **Development assistance:** Used AI tools for code review, README/ARCHITECTURE drafting, identifying the `GROQ_URL` fallback guard and accidental overwrite in `ff66993`, optimizing BullMQ sweep deduplication and surge caching, and verifying edge cases against live Render tests.
 
 ## ⚠️ Known limits
 - ETA uses straight-line distance at 20 km/h rather than road-network routing.

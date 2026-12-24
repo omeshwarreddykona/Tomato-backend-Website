@@ -76,6 +76,17 @@ flowchart LR
 - Orders cannot transition to `ACCEPTED` until `paymentStatus === 'PAID'`.
 - `POST /api/support/ask` forces a `get_order` tool call, rejects any reply naming another status or any number other than `etaMinutes`, and falls back to a grounded template if `GROQ_API_KEY` is missing or validation fails.
 
+## Trade-offs
+
+| Decision | Benefit | Trade-off |
+|---|---|---|
+| **Partial unique index + MongoDB transactions** | Guarantees zero double assignments and strict capacity even under parallel workers | Extra DB round-trip latency per offer (noticeable on free-tier Atlas) |
+| **Reserve rider capacity at offer time** | Prevents overbooking a rider while multiple offers are in flight | A rider who ignores an offer temporarily holds a slot for up to 30 s |
+| **Redis GEO + pub/sub instead of PostGIS** | Sub-millisecond `GEOADD`/`GEOSEARCH` and simple cross-instance SSE fan-out | Single hot key until sharded by zone; positions are ephemeral |
+| **SSE instead of WebSockets** | Simpler one-way HTTP streaming, easy reconnection, and proxy compatibility | Rider location updates go over HTTP `POST` instead of one bidirectional socket |
+| **Straight-line ETA (20 km/h)** | Zero external API cost or latency | Less accurate than live traffic and road-network routing |
+| **In-memory rate limiting** | Zero extra infrastructure | Limits are per instance; behind Cloudflare + Render, `trust proxy: 1` splits bursts across edge IPs |
+
 ## Known Limits & Next Steps
 - Replace straight-line ETA (20 km/h) with road-network routing.
 - Move off free-tier limits and shard `riders:geo` by city zone for horizontal scaling.
